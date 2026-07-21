@@ -220,6 +220,9 @@ describe('workers/repository/update/branch/index', () => {
         prNo: undefined,
         result: 'pending',
       });
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining('minimum release age not met (1 day required,'),
+      );
     });
 
     it('skips branch if minimumReleaseAge not met', async () => {
@@ -227,6 +230,7 @@ describe('workers/repository/update/branch/index', () => {
       config.prCreation = 'not-pending';
       config.upgrades = partial<BranchUpgradeConfig>([
         {
+          depName: 'some-dep-name',
           releaseTimestamp: '2099-12-31' as Timestamp,
           minimumReleaseAge: '1 day',
         },
@@ -859,6 +863,61 @@ describe('workers/repository/update/branch/index', () => {
         prNo: undefined,
         result: 'pending',
       });
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Pending status check reason for branch renovate/some-branch: Awaiting status checks before PR creation',
+        ),
+      );
+    });
+
+    it('returns pending check reason for status-success PR creation', async () => {
+      getUpdated.getUpdatedPackageFiles.mockResolvedValueOnce({
+        ...updatedPackageFiles,
+      });
+      npmPostExtract.getAdditionalFiles.mockResolvedValueOnce({
+        artifactErrors: [],
+        updatedArtifacts: [],
+      });
+      config.pendingChecks = true;
+      config.prCreation = 'status-success';
+      expect(await branchWorker.processBranch(config)).toEqual({
+        branchExists: false,
+        prNo: undefined,
+        result: 'pending',
+      });
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Pending status check reason for branch renovate/some-branch: Awaiting green status checks before PR creation',
+        ),
+      );
+    });
+
+    it('returns pending check reason for merge confidence', async () => {
+      getUpdated.getUpdatedPackageFiles.mockResolvedValueOnce({
+        ...updatedPackageFiles,
+      });
+      npmPostExtract.getAdditionalFiles.mockResolvedValueOnce({
+        artifactErrors: [],
+        updatedArtifacts: [],
+      });
+      config.pendingChecks = true;
+      config.upgrades = partial<BranchUpgradeConfig>([
+        {
+          depName: 'some-dep-name',
+          minimumConfidence: 'high',
+          pendingChecks: true,
+        },
+      ]);
+      expect(await branchWorker.processBranch(config)).toEqual({
+        branchExists: false,
+        prNo: undefined,
+        result: 'pending',
+      });
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Pending status check reason for branch renovate/some-branch: `some-dep-name`: merge confidence too low (required: high)',
+        ),
+      );
     });
 
     it('returns if pending checks - but branch exists', async () => {
@@ -882,6 +941,11 @@ describe('workers/repository/update/branch/index', () => {
         prNo: 5,
         result: 'pending',
       });
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Pending status check reason for branch renovate/some-branch: Awaiting status checks before PR creation',
+        ),
+      );
     });
 
     // automerge should respect only automergeSchedule
@@ -992,7 +1056,7 @@ describe('workers/repository/update/branch/index', () => {
     });
 
     it('returns if branch exists but pending', async () => {
-      expect.assertions(1);
+      expect.assertions(2);
       getUpdated.getUpdatedPackageFiles.mockResolvedValueOnce(
         partial<PackageFilesResult>({
           updatedPackageFiles: [partial<FileChange>()],
@@ -1015,6 +1079,73 @@ describe('workers/repository/update/branch/index', () => {
         result: 'pending',
         commitSha: null,
       });
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Pending status check reason for branch renovate/some-branch: Awaiting external status checks',
+        ),
+      );
+    });
+
+    it('returns pending AwaitingTests reason for status-success PR creation', async () => {
+      getUpdated.getUpdatedPackageFiles.mockResolvedValueOnce(
+        partial<PackageFilesResult>({
+          updatedPackageFiles: [partial<FileChange>()],
+        }),
+      );
+      npmPostExtract.getAdditionalFiles.mockResolvedValueOnce({
+        artifactErrors: [],
+        updatedArtifacts: [partial<FileChange>()],
+      });
+      scm.branchExists.mockResolvedValue(true);
+      commit.commitFilesToBranch.mockResolvedValueOnce(null);
+      automerge.tryBranchAutomerge.mockResolvedValueOnce('failed');
+      prWorker.ensurePr.mockResolvedValueOnce({
+        type: 'without-pr',
+        prBlockedBy: 'AwaitingTests',
+      });
+      config.prCreation = 'status-success';
+      expect(await branchWorker.processBranch(config)).toEqual({
+        branchExists: true,
+        prBlockedBy: 'AwaitingTests',
+        result: 'pending',
+        commitSha: null,
+      });
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Pending status check reason for branch renovate/some-branch: Awaiting all status checks to pass before PR creation',
+        ),
+      );
+    });
+
+    it('returns pending AwaitingTests reason for not-pending PR creation', async () => {
+      getUpdated.getUpdatedPackageFiles.mockResolvedValueOnce(
+        partial<PackageFilesResult>({
+          updatedPackageFiles: [partial<FileChange>()],
+        }),
+      );
+      npmPostExtract.getAdditionalFiles.mockResolvedValueOnce({
+        artifactErrors: [],
+        updatedArtifacts: [partial<FileChange>()],
+      });
+      scm.branchExists.mockResolvedValue(true);
+      commit.commitFilesToBranch.mockResolvedValueOnce(null);
+      automerge.tryBranchAutomerge.mockResolvedValueOnce('failed');
+      prWorker.ensurePr.mockResolvedValueOnce({
+        type: 'without-pr',
+        prBlockedBy: 'AwaitingTests',
+      });
+      config.prCreation = 'not-pending';
+      expect(await branchWorker.processBranch(config)).toEqual({
+        branchExists: true,
+        prBlockedBy: 'AwaitingTests',
+        result: 'pending',
+        commitSha: null,
+      });
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Pending status check reason for branch renovate/some-branch: Awaiting 25h status stability before PR creation',
+        ),
+      );
     });
 
     it('returns if branch automerge is pending', async () => {
@@ -1170,7 +1301,7 @@ describe('workers/repository/update/branch/index', () => {
     });
 
     it('returns if branch exists but updated', async () => {
-      expect.assertions(4);
+      expect.assertions(5);
       const setArtifactErrorStatus = vi.spyOn(
         artifacts,
         'setArtifactErrorStatus',
@@ -1203,6 +1334,11 @@ describe('workers/repository/update/branch/index', () => {
       expect(automerge.tryBranchAutomerge).toHaveBeenCalledTimes(0);
       expect(prWorker.ensurePr).toHaveBeenCalledTimes(0);
       expect(setArtifactErrorStatus).toHaveBeenCalledTimes(1);
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Pending status check reason for branch renovate/some-branch: Awaiting 25h status stability before PR creation',
+        ),
+      );
     });
 
     it('compiles commit trailers', async () => {

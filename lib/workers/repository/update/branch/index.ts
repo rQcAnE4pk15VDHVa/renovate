@@ -1,4 +1,4 @@
-import { isNonEmptyString } from '@sindresorhus/is';
+import { isNonEmptyString, isNumber } from '@sindresorhus/is';
 import { DateTime } from 'luxon';
 import { GlobalConfig } from '../../../../config/global.ts';
 import {
@@ -59,6 +59,109 @@ import { handleClosedPr, handleModifiedPr } from './handle-existing.ts';
 import { shouldReuseExistingBranch } from './reuse.ts';
 import { isScheduledNow } from './schedule.ts';
 import { setConfidence, setStability } from './status-checks.ts';
+
+function getMinimumReleaseAgePendingReason(
+  upgrade: BranchConfig['upgrades'][number],
+  requirePendingChecksForMissingTimestamp = true,
+): string | null {
+  const {
+    depName,
+    minimumReleaseAge,
+    minimumReleaseAgeBehaviour,
+    pendingChecks,
+    releaseTimestamp,
+  } = upgrade;
+
+  if (!minimumReleaseAge) {
+    return null;
+  }
+
+  if (releaseTimestamp) {
+    const ageMs = coerceNumber(toMs(minimumReleaseAge), 0);
+    const elapsedMs = getElapsedMs(releaseTimestamp);
+    const remainingHours = Math.ceil((ageMs - elapsedMs) / 3_600_000);
+    return ageMs > 0 && elapsedMs < ageMs
+      ? `\`${depName}\`: minimum release age not met (${minimumReleaseAge} required, ${remainingHours}h remaining)`
+      : null;
+  }
+
+  if (
+    (requirePendingChecksForMissingTimestamp && !pendingChecks) ||
+    (minimumReleaseAgeBehaviour ?? 'timestamp-required') !==
+      'timestamp-required'
+  ) {
+    return null;
+  }
+
+  return `\`${depName}\`: release timestamp unavailable - minimum release age (${minimumReleaseAge}) cannot be evaluated`;
+}
+
+function getPendingPrCreationReason(branch: BranchConfig): string {
+  if (branch.prCreation === 'status-success') {
+    return 'Awaiting green status checks before PR creation';
+  }
+
+  if (
+    branch.prCreation === 'not-pending' &&
+    isNumber(branch.prNotPendingHours)
+  ) {
+    return `Awaiting ${branch.prNotPendingHours}h status stability before PR creation`;
+  }
+
+  return 'Awaiting status checks before PR creation';
+}
+
+function getPendingBranchReason(config: BranchConfig): string | null {
+  const reasons: string[] = [];
+
+  for (const upgrade of config.upgrades) {
+    const minimumReleaseAgeReason = getMinimumReleaseAgePendingReason(upgrade);
+    if (minimumReleaseAgeReason) {
+      reasons.push(minimumReleaseAgeReason);
+      continue;
+    }
+
+    const { depName, minimumConfidence } = upgrade;
+    if (minimumConfidence && upgrade.pendingChecks) {
+      reasons.push(
+        `\`${depName}\`: merge confidence too low (required: ${minimumConfidence})`,
+      );
+    }
+  }
+
+  if (config.stabilityStatus === 'yellow' && reasons.length === 0) {
+    for (const upgrade of config.upgrades) {
+      const minimumReleaseAgeReason = getMinimumReleaseAgePendingReason(
+        upgrade,
+        false,
+      );
+      if (minimumReleaseAgeReason) {
+        reasons.push(minimumReleaseAgeReason);
+      }
+    }
+  }
+
+  if (config.prBlockedBy === 'AwaitingTests') {
+    if (config.prCreation === 'status-success') {
+      reasons.push('Awaiting all status checks to pass before PR creation');
+    } else if (
+      config.prCreation === 'not-pending' &&
+      isNumber(config.prNotPendingHours)
+    ) {
+      reasons.push(
+        `Awaiting ${config.prNotPendingHours}h status stability before PR creation`,
+      );
+    } else {
+      reasons.push('Awaiting external status checks');
+    }
+  }
+
+  if (reasons.length === 0 && config.prBlockedBy === undefined) {
+    reasons.push(getPendingPrCreationReason(config));
+  }
+
+  return reasons.length > 0 ? reasons.join('; ') : null;
+}
 
 async function setBranchStatusChecks(config: BranchConfig): Promise<void> {
   await setStability(config);
@@ -217,6 +320,12 @@ export async function processBranch(
       logger.debug(
         `Branch ${config.branchName} creation is disabled because internalChecksFilter was not met`,
       );
+      const pendingReason = getPendingBranchReason(config);
+      if (pendingReason) {
+        logger.debug(
+          `Pending status check reason for branch ${config.branchName}: ${pendingReason}`,
+        );
+      }
       return {
         branchExists: false,
         result: 'pending',
@@ -309,6 +418,12 @@ export async function processBranch(
           logger.info(
             'Branch updating is skipped because internalChecksFilter was not met',
           );
+          const pendingReason = getPendingBranchReason(config);
+          if (pendingReason) {
+            logger.debug(
+              `Pending status check reason for branch ${config.branchName}: ${pendingReason}`,
+            );
+          }
           return {
             branchExists: true,
             prNo: branchPr?.number,
@@ -526,6 +641,12 @@ export async function processBranch(
         logger.debug(
           'Skipping branch creation due to internal status checks not met',
         );
+        const pendingReason = getPendingBranchReason(config);
+        if (pendingReason) {
+          logger.debug(
+            `Pending status check reason for branch ${config.branchName}: ${pendingReason}`,
+          );
+        }
         return {
           branchExists,
           result: 'pending',
@@ -809,6 +930,12 @@ export async function processBranch(
       config.prCreation !== 'immediate'
     ) {
       logger.debug(`Branch status pending, current sha: ${commitSha}`);
+      const pendingReason = getPendingBranchReason(config);
+      if (pendingReason) {
+        logger.debug(
+          `Pending status check reason for branch ${config.branchName}: ${pendingReason}`,
+        );
+      }
       return {
         branchExists: true,
         updatesVerified,
@@ -991,6 +1118,15 @@ export async function processBranch(
         };
       }
       if (prBlockedBy === 'AwaitingTests') {
+        const pendingReason = getPendingBranchReason({
+          ...config,
+          prBlockedBy,
+        });
+        if (pendingReason) {
+          logger.debug(
+            `Pending status check reason for branch ${config.branchName}: ${pendingReason}`,
+          );
+        }
         return {
           branchExists,
           prBlockedBy,
