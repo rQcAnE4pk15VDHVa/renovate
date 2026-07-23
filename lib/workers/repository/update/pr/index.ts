@@ -79,6 +79,7 @@ export interface ResultWithPr {
 export interface ResultWithoutPr {
   type: 'without-pr';
   prBlockedBy: PrBlockedBy;
+  pendingChecksReason?: string;
 }
 
 export type EnsurePrResult = ResultWithPr | ResultWithoutPr;
@@ -239,7 +240,12 @@ export async function ensurePr(
       logger.debug('Checking branch combined status');
       if ((await getBranchStatus()) !== 'green') {
         logger.debug(`Branch status isn't green - not creating PR`);
-        return { type: 'without-pr', prBlockedBy: 'AwaitingTests' };
+        return {
+          type: 'without-pr',
+          prBlockedBy: 'AwaitingTests',
+          pendingChecksReason:
+            'Awaiting all status checks to pass before PR creation',
+        };
       }
       logger.debug('Branch status success');
     } else if (
@@ -259,12 +265,16 @@ export async function ensurePr(
             (isNumber(config.prNotPendingHours) &&
               elapsedHours < config.prNotPendingHours))
         ) {
+          const pendingChecksReason = isNumber(config.prNotPendingHours)
+            ? `Awaiting ${config.prNotPendingHours}h status stability before PR creation`
+            : 'Awaiting status checks before PR creation';
           logger.debug(
             `Branch is ${elapsedHours} hours old - skipping PR creation as prNotPendingHours is set to ${config.prNotPendingHours}`,
           );
           return {
             type: 'without-pr',
             prBlockedBy: 'AwaitingTests',
+            pendingChecksReason,
           };
         }
         const prNotPendingHours = String(config.prNotPendingHours);

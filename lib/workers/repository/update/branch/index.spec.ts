@@ -870,7 +870,7 @@ describe('workers/repository/update/branch/index', () => {
       );
     });
 
-    it('returns pending check reason for status-success PR creation', async () => {
+    it('returns generic pending check reason before status-success is evaluated', async () => {
       getUpdated.getUpdatedPackageFiles.mockResolvedValueOnce({
         ...updatedPackageFiles,
       });
@@ -887,12 +887,12 @@ describe('workers/repository/update/branch/index', () => {
       });
       expect(logger.debug).toHaveBeenCalledWith(
         expect.stringContaining(
-          'Pending status check reason for branch renovate/some-branch: Awaiting green status checks before PR creation',
+          'Pending status check reason for branch renovate/some-branch: Awaiting status checks before PR creation',
         ),
       );
     });
 
-    it('returns pending check reason for merge confidence', async () => {
+    it('returns generic pending check reason before status checks are evaluated', async () => {
       getUpdated.getUpdatedPackageFiles.mockResolvedValueOnce({
         ...updatedPackageFiles,
       });
@@ -915,7 +915,7 @@ describe('workers/repository/update/branch/index', () => {
       });
       expect(logger.debug).toHaveBeenCalledWith(
         expect.stringContaining(
-          'Pending status check reason for branch renovate/some-branch: `some-dep-name`: merge confidence too low (required: high)',
+          'Pending status check reason for branch renovate/some-branch: Awaiting status checks before PR creation',
         ),
       );
     });
@@ -1072,6 +1072,7 @@ describe('workers/repository/update/branch/index', () => {
       prWorker.ensurePr.mockResolvedValueOnce({
         type: 'without-pr',
         prBlockedBy: 'AwaitingTests',
+        pendingChecksReason: 'Awaiting status checks before PR creation',
       });
       expect(await branchWorker.processBranch(config)).toEqual({
         branchExists: true,
@@ -1081,7 +1082,7 @@ describe('workers/repository/update/branch/index', () => {
       });
       expect(logger.debug).toHaveBeenCalledWith(
         expect.stringContaining(
-          'Pending status check reason for branch renovate/some-branch: Awaiting external status checks',
+          'Pending status check reason for branch renovate/some-branch: Awaiting status checks before PR creation',
         ),
       );
     });
@@ -1102,6 +1103,8 @@ describe('workers/repository/update/branch/index', () => {
       prWorker.ensurePr.mockResolvedValueOnce({
         type: 'without-pr',
         prBlockedBy: 'AwaitingTests',
+        pendingChecksReason:
+          'Awaiting all status checks to pass before PR creation',
       });
       config.prCreation = 'status-success';
       expect(await branchWorker.processBranch(config)).toEqual({
@@ -1133,6 +1136,8 @@ describe('workers/repository/update/branch/index', () => {
       prWorker.ensurePr.mockResolvedValueOnce({
         type: 'without-pr',
         prBlockedBy: 'AwaitingTests',
+        pendingChecksReason:
+          'Awaiting 25h status stability before PR creation',
       });
       config.prCreation = 'not-pending';
       expect(await branchWorker.processBranch(config)).toEqual({

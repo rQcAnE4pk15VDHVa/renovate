@@ -1,4 +1,4 @@
-import { isNonEmptyString, isNumber } from '@sindresorhus/is';
+import { isNonEmptyString } from '@sindresorhus/is';
 import { DateTime } from 'luxon';
 import { GlobalConfig } from '../../../../config/global.ts';
 import {
@@ -60,107 +60,24 @@ import { shouldReuseExistingBranch } from './reuse.ts';
 import { isScheduledNow } from './schedule.ts';
 import { setConfidence, setStability } from './status-checks.ts';
 
-function getMinimumReleaseAgePendingReason(
-  upgrade: BranchConfig['upgrades'][number],
-  requirePendingChecksForMissingTimestamp = true,
-): string | null {
-  const {
-    depName,
-    minimumReleaseAge,
-    minimumReleaseAgeBehaviour,
-    pendingChecks,
-    releaseTimestamp,
-  } = upgrade;
-
-  if (!minimumReleaseAge) {
-    return null;
-  }
-
-  if (releaseTimestamp) {
-    const ageMs = coerceNumber(toMs(minimumReleaseAge), 0);
-    const elapsedMs = getElapsedMs(releaseTimestamp);
-    const remainingHours = Math.ceil((ageMs - elapsedMs) / 3_600_000);
-    return ageMs > 0 && elapsedMs < ageMs
-      ? `\`${depName}\`: minimum release age not met (${minimumReleaseAge} required, ${remainingHours}h remaining)`
-      : null;
-  }
-
-  if (
-    (requirePendingChecksForMissingTimestamp && !pendingChecks) ||
-    (minimumReleaseAgeBehaviour ?? 'timestamp-required') !==
-      'timestamp-required'
-  ) {
-    return null;
-  }
-
-  return `\`${depName}\`: release timestamp unavailable - minimum release age (${minimumReleaseAge}) cannot be evaluated`;
+function addPendingChecksReason(config: BranchConfig, reason: string): void {
+  config.pendingChecksReasons ??= [];
+  config.pendingChecksReasons.push(reason);
 }
 
-function getPendingPrCreationReason(branch: BranchConfig): string {
-  if (branch.prCreation === 'status-success') {
-    return 'Awaiting green status checks before PR creation';
+function getPendingBranchReason(
+  config: BranchConfig,
+  pendingChecksReason?: string,
+): string {
+  const reasons = [...(config.pendingChecksReasons ?? [])];
+
+  if (pendingChecksReason) {
+    reasons.push(pendingChecksReason);
   }
 
-  if (
-    branch.prCreation === 'not-pending' &&
-    isNumber(branch.prNotPendingHours)
-  ) {
-    return `Awaiting ${branch.prNotPendingHours}h status stability before PR creation`;
-  }
-
-  return 'Awaiting status checks before PR creation';
-}
-
-function getPendingBranchReason(config: BranchConfig): string | null {
-  const reasons: string[] = [];
-
-  for (const upgrade of config.upgrades) {
-    const minimumReleaseAgeReason = getMinimumReleaseAgePendingReason(upgrade);
-    if (minimumReleaseAgeReason) {
-      reasons.push(minimumReleaseAgeReason);
-      continue;
-    }
-
-    const { depName, minimumConfidence } = upgrade;
-    if (minimumConfidence && upgrade.pendingChecks) {
-      reasons.push(
-        `\`${depName}\`: merge confidence too low (required: ${minimumConfidence})`,
-      );
-    }
-  }
-
-  if (config.stabilityStatus === 'yellow' && reasons.length === 0) {
-    for (const upgrade of config.upgrades) {
-      const minimumReleaseAgeReason = getMinimumReleaseAgePendingReason(
-        upgrade,
-        false,
-      );
-      if (minimumReleaseAgeReason) {
-        reasons.push(minimumReleaseAgeReason);
-      }
-    }
-  }
-
-  if (config.prBlockedBy === 'AwaitingTests') {
-    if (config.prCreation === 'status-success') {
-      reasons.push('Awaiting all status checks to pass before PR creation');
-    } else if (
-      config.prCreation === 'not-pending' &&
-      isNumber(config.prNotPendingHours)
-    ) {
-      reasons.push(
-        `Awaiting ${config.prNotPendingHours}h status stability before PR creation`,
-      );
-    } else {
-      reasons.push('Awaiting external status checks');
-    }
-  }
-
-  if (reasons.length === 0 && config.prBlockedBy === undefined) {
-    reasons.push(getPendingPrCreationReason(config));
-  }
-
-  return reasons.length > 0 ? reasons.join('; ') : null;
+  return reasons.length > 0
+    ? reasons.join('; ')
+    : 'Awaiting status checks before PR creation';
 }
 
 async function setBranchStatusChecks(config: BranchConfig): Promise<void> {
@@ -557,6 +474,9 @@ export async function processBranch(
           if (upgrade.releaseTimestamp) {
             const timeElapsed = getElapsedMs(upgrade.releaseTimestamp);
             if (timeElapsed < minimumReleaseAgeMs) {
+              const remainingHours = Math.ceil(
+                (minimumReleaseAgeMs - timeElapsed) / 3_600_000,
+              );
               logger.debug(
                 {
                   depName: upgrade.depName,
@@ -566,6 +486,10 @@ export async function processBranch(
                 'Update has not passed minimum release age',
               );
               config.stabilityStatus = 'yellow';
+              addPendingChecksReason(
+                config,
+                `\`${upgrade.depName}\`: minimum release age not met (${upgrade.minimumReleaseAge} required, ${remainingHours}h remaining)`,
+              );
               continue;
             }
           } else {
@@ -576,6 +500,10 @@ export async function processBranch(
                 updateType: upgrade.updateType!,
               });
               config.stabilityStatus = 'yellow';
+              addPendingChecksReason(
+                config,
+                `\`${upgrade.depName}\`: release timestamp unavailable - minimum release age (${upgrade.minimumReleaseAge}) cannot be evaluated`,
+              );
               continue;
             } else {
               // if there is no timestamp, and we're running in `optional` mode, we can allow it, but make sure to warn the user
@@ -610,6 +538,10 @@ export async function processBranch(
               'Update does not meet minimum confidence scores',
             );
             config.confidenceStatus = 'yellow';
+            addPendingChecksReason(
+              config,
+              `\`${depName}\`: merge confidence too low (required: ${minimumConfidence})`,
+            );
             continue;
           }
         }
@@ -1118,15 +1050,13 @@ export async function processBranch(
         };
       }
       if (prBlockedBy === 'AwaitingTests') {
-        const pendingReason = getPendingBranchReason({
-          ...config,
-          prBlockedBy,
-        });
-        if (pendingReason) {
-          logger.debug(
-            `Pending status check reason for branch ${config.branchName}: ${pendingReason}`,
-          );
-        }
+        const pendingReason = getPendingBranchReason(
+          config,
+          ensurePrResult.pendingChecksReason,
+        );
+        logger.debug(
+          `Pending status check reason for branch ${config.branchName}: ${pendingReason}`,
+        );
         return {
           branchExists,
           prBlockedBy,
